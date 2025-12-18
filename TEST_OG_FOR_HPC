@@ -1,0 +1,140 @@
+import csv
+import json
+from collections import defaultdict
+
+customer_codes = {}
+with open("Customer_Master_.csv", "r", encoding="latin1") as f:
+    reader = csv.DictReader(f, delimiter="|")
+    for row in reader:
+        cid = "1,1,1,1," + row["FFCCUSN"].strip()
+        customer_codes[cid] = {
+            "head_code": row["FFDCSCD"].strip(),
+            "type_code": row["FFDCTPE"].strip()
+        }
+
+customers = {}
+with open("customers.jsonl", "r") as f:
+    for line in f:
+        data = json.loads(line)
+        cid = data["key"]["integration_id"]
+        show_inclusions = data.get("show_catalog_inclusions_only", False)
+        if show_inclusions:
+            head_type = customer_codes.get(cid, {})
+            customers[cid] = {
+                "code": data["code"],
+                "inclusions_only": True,
+                "head_code": head_type.get("head_code", ""),
+                "type_code": head_type.get("type_code", "")
+            }
+
+print(f"[LOAD] Loaded {len(customers)} customers with inclusions_only=True")
+
+customer_order_guide = defaultdict(set)
+with open("customer_order_guide.csv", "r") as f:
+    reader = csv.DictReader(f, delimiter="|")
+    for row in reader:
+        cid = "1,1,1,1," + row["FFDCUSN"].strip()
+        item = row["BBQITMN"].strip()
+        if cid and item:
+            customer_order_guide[cid].add(item)
+print(f"[LOAD] Loaded {sum(len(v) for v in customer_order_guide.values())} OG history entries")
+
+custom_order_guide = defaultdict(set)
+with open("HPC_Custom_Order_Guide.csv", "r") as f:
+    reader = csv.reader(f, delimiter="|")
+    for row in reader:
+        cid = "1,1,1,1," + row[4].strip()
+        item = row[7].strip()
+        if cid and item:
+            custom_order_guide[cid].add(item)
+print(f"[LOAD] Loaded {sum(len(v) for v in custom_order_guide.values())} custom OG entries")
+
+inclusion_items = set()
+with open("inclusions.jsonl", "r") as f:
+    for line in f:
+        data = json.loads(line)
+        cid = data["customer_key"]["integration_id"]
+        item = data["item_key"]["integration_id"].replace("CASE", "").replace("EACH", "")
+        inclusion_items.add((cid, item))
+print(f"[LOAD] Loaded {len(inclusion_items)} inclusion items")
+
+order_guide_items = set()
+with open("order_guide.jsonl", "r") as f:
+    for line in f:
+        data = json.loads(line)
+        cid = data["customer_key"]["integration_id"]
+        item = data["item_key"]["integration_id"].replace("CASE", "").replace("EACH", "")
+        order_guide_items.add((cid, item))
+print(f"[LOAD] Loaded {len(order_guide_items)} order guide items")
+
+item_to_prop = defaultdict(set)
+with open("Proprietary_Detail_.csv", "r") as f:
+    reader = csv.DictReader(f, delimiter="|")
+    for row in reader:
+        item = row["FGDITMN"].strip()
+        prop = row["FGDPRPN"].strip()
+        if item and prop:
+            item_to_prop[item].add(prop)
+print(f"[LOAD] Loaded {len(item_to_prop)} items mapped to prop numbers")
+
+prop_to_customers = defaultdict(set)
+with open("Proprietary_Link_.csv", "r") as f:
+    reader = csv.DictReader(f, delimiter="|")
+    for row in reader:
+        prop = row["FGCPRPN"].strip()
+        flag = row["FGCCCFL"].strip()
+        val = row["FGCCUCH"].strip()
+        if not prop or not flag or not val:
+            continue
+
+        if flag == "C":
+            cid = "1,1,1,1," + val
+            prop_to_customers[prop].add(cid)
+        elif flag == "H":
+            for cid, info in customers.items():
+                if info["head_code"] == val:
+                    prop_to_customers[prop].add(cid)
+        elif flag == "T":
+            for cid, info in customers.items():
+                if info["type_code"] == val:
+                    prop_to_customers[prop].add(cid)
+print(f"[LOAD] Loaded {len(prop_to_customers)} prop numbers mapped to customers")
+
+violation_count = 0
+for cid, cinfo in customers.items():
+    if cid not in customer_order_guide:
+        continue
+
+    og_items = customer_order_guide[cid]
+    hpc_items = custom_order_guide.get(cid, set())
+
+    for item in og_items:
+        if item in hpc_items:
+            continue
+
+        if item not in item_to_prop:
+            continue
+
+        prop_nums = item_to_prop[item]
+        linked = any(cid in prop_to_customers.get(prop, set()) for prop in prop_nums)
+        if linked:
+            continue
+
+        if (cid, item) in inclusion_items or (cid, item) in order_guide_items:
+            print(f"[!] FOUND: Customer {cid} / Item {item} was added from history, not allowed")
+            violation_count += 1
+
+print(f"[SUMMARY] Total violations found: {violation_count}")
+
+"""
+in outputs i have:
+[LOAD] Loaded 614 customers with inclusions_only=True
+[LOAD] Loaded 428674 OG history entries
+[LOAD] Loaded 40529 custom OG entries
+[LOAD] Loaded 226272 inclusion items
+[LOAD] Loaded 250773 order guide items
+[LOAD] Loaded 1488 items mapped to prop numbers
+[LOAD] Loaded 1227 prop numbers mapped to customers
+[SUMMARY] Total violations found: 0
+
+"""
